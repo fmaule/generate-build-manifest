@@ -36,5 +36,5 @@ outputs:
   manifest-content:
     description: 'The content of the generated manifest'
 runs:
-  using: 'node22'
+  using: 'node24'
   main: 'dist/index.js'
