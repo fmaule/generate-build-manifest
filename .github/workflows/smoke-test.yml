@@ -1,0 +1,65 @@
+name: "Smoke test"
+
+# Runs the *built* action exactly as a consumer would: from the committed
+# bundle with NO node_modules present. This is the check that was missing when
+# v4.0.0–v4.1.1 shipped broken — the tsdown bundle externalized @actions/* and
+# crashed at load with "Cannot find module '@actions/core'". Running the action
+# with node_modules around would hide that, so we delete it first.
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+jobs:
+  smoke-test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node-version: [22.x]
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Use Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v6
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Pack (build the bundle from source)
+        run: npm run pack
+
+      - name: Remove node_modules to mimic the GitHub Actions runtime
+        run: rm -rf node_modules
+
+      - name: Create a fixture project
+        run: |
+          mkdir -p smoke
+          printf '{\n  "name": "smoke-app",\n  "version": "9.9.9"\n}\n' > smoke/package.json
+          printf 'FROM node:24-alpine\n' > smoke/Dockerfile
+
+      - name: Run the built action against the fixture
+        uses: ./
+        with:
+          package-json: ./smoke/package.json
+          dockerfile: ./smoke/Dockerfile
+          manifest-file: ./smoke/build-manifest.json
+
+      - name: Assert the manifest was generated correctly
+        run: |
+          test -f smoke/build-manifest.json || { echo "::error::manifest was not created"; exit 1; }
+          echo "Generated manifest:"; cat smoke/build-manifest.json
+          node -e '
+            const m = require("./smoke/build-manifest.json");
+            const problems = [];
+            if (m.name !== "smoke-app") problems.push(`name=${m.name}`);
+            if (m.version !== "9.9.9") problems.push(`version=${m.version}`);
+            if (!m.timestamp) problems.push("missing timestamp");
+            if (!m.ghAction) problems.push("missing ghAction");
+            if (problems.length) { console.error("::error::unexpected manifest:", problems.join(", ")); process.exit(1); }
+            console.log("manifest fields OK");
+          '
+          grep -qF "COPY ./smoke/build-manifest.json ./" smoke/Dockerfile || { echo "::error::COPY line not appended to Dockerfile"; exit 1; }
+          echo "✅ Smoke test passed: built action loads and runs without node_modules"
